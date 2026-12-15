@@ -1,6 +1,6 @@
 # SnapButtons
 
-Piccola app per Windows 10/11 che aggiunge **tre pulsanti sulla barra del titolo della finestra attiva**,
+Piccola app per Windows 10/11 che aggiunge **tre pulsanti sulla barra del titolo delle finestre aperte**,
 subito a sinistra dei pulsanti riduci a icona / ingrandisci / chiudi:
 
 | Pulsante | Cosa fa |
@@ -9,10 +9,18 @@ subito a sinistra dei pulsanti riduci a icona / ingrandisci / chiudi:
 | ◧ | Mette la finestra sulla **metà sinistra** dello schermo in cui si trova. |
 | ◨ | Mette la finestra sulla **metà destra** dello schermo in cui si trova. |
 
+Inoltre, un **clic con il tasto centrale del mouse sulla barra del titolo** sposta la finestra
+sull'altro monitor. Vale solo sulla barra del titolo vera e propria: altrove (schede del browser,
+link, contenuto della finestra) il clic centrale funziona come sempre.
+
+Sulle finestre non attive i pulsanti sono grigi; cliccarli esegue il comando e porta la finestra in primo piano.
+
 L'app non ha una finestra principale: vive nell'area di notifica (vicino all'orologio).
 Clic destro sull'icona per:
 
 - **Pulsanti attivi**: attiva o disattiva i pulsanti (anche con un clic sinistro sull'icona);
+- **Su tutte le finestre**: se tolto, i pulsanti compaiono solo sulla finestra attiva;
+- **Clic centrale sulla barra del titolo: cambia monitor**: attiva o disattiva il clic centrale;
 - **Avvia con Windows**: la avvia a ogni accesso;
 - **Esci**.
 
@@ -27,8 +35,17 @@ Clic destro sull'icona per:
 
 Windows non permette di aggiungere pulsanti veri dentro la barra del titolo di un altro programma
 (servirebbe iniettare codice in ogni processo). SnapButtons fa come le utility di questo tipo:
-segue la finestra in primo piano e posiziona sopra la sua barra del titolo una piccola finestra
-"sempre in primo piano" che **non prende mai il focus**, quindi la finestra su cui lavori resta attiva.
+posiziona sopra la barra del titolo di ogni finestra una piccola striscia che **non prende mai il focus**
+e che sta nell'ordine di sovrapposizione subito sopra la sua finestra: se un'altra finestra la copre,
+copre anche i pulsanti.
+
+Per non pesare sul sistema è tutto guidato da eventi di Windows (`SetWinEventHook`): quando una finestra
+si sposta viene riposizionata solo la sua striscia; quando le finestre si aprono, chiudono o cambiano ordine
+si fa un solo aggiornamento cumulativo. Un controllo di sicurezza gira una volta al secondo.
+
+Il clic centrale usa un hook del mouse (`WH_MOUSE_LL`) che lavora solo per il tasto centrale: chiede
+alla finestra sotto il cursore che cosa c'è in quel punto (`WM_NCHITTEST`) e interviene solo se la risposta
+è "barra del titolo".
 
 - La posizione dei pulsanti di sistema viene letta da DWM (`DWMWA_CAPTION_BUTTON_BOUNDS`); se non è
   disponibile si usa la misura standard di Windows 10/11.
@@ -62,7 +79,8 @@ L'eseguibile finisce in `dist\SnapButtons.exe`. Il workflow GitHub
 ## Struttura
 
 - `src/Program.cs` – avvio, istanza unica, icona nell'area di notifica e menu.
-- `src/Tracker.cs` – segue la finestra attiva con gli hook `SetWinEventHook`.
+- `src/Tracker.cs` – tiene una striscia di pulsanti su ogni finestra, con gli hook `SetWinEventHook`.
+- `src/MiddleClickHook.cs` – clic centrale sulla barra del titolo → altro monitor.
 - `src/OverlayForm.cs` – la barretta con i tre pulsanti (disegno, hover, tooltip, clic senza focus).
 - `src/WindowActions.cs` – sposta su altro monitor, metà sinistra, metà destra.
 - `src/WindowHelper.cs` – quali finestre gestire e dove mettere i pulsanti.

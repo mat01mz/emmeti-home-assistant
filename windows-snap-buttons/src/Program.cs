@@ -22,26 +22,47 @@ internal sealed class TrayContext : ApplicationContext
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "SnapButtons";
+    private const string SettingsKey = @"Software\SnapButtons";
 
-    private readonly OverlayForm _overlay;
     private readonly Tracker _tracker;
+    private readonly MiddleClickHook _middleClick;
     private readonly NotifyIcon _tray;
     private readonly Icon _icon;
 
     public TrayContext()
     {
-        _overlay = new OverlayForm();
-        _tracker = new Tracker(_overlay);
+        _tracker = new Tracker(allWindows: ReadSetting("AllWindows"));
+        _middleClick = new MiddleClickHook(_tracker.TargetOfOverlay) { Enabled = ReadSetting("MiddleClick") };
         _icon = CreateTrayIcon();
 
         var enabledItem = new ToolStripMenuItem("Pulsanti attivi") { Checked = true, CheckOnClick = true };
         enabledItem.CheckedChanged += (_, _) => _tracker.Enabled = enabledItem.Checked;
+
+        var allWindowsItem = new ToolStripMenuItem("Su tutte le finestre") { Checked = _tracker.AllWindows, CheckOnClick = true };
+        allWindowsItem.CheckedChanged += (_, _) =>
+        {
+            _tracker.AllWindows = allWindowsItem.Checked;
+            WriteSetting("AllWindows", allWindowsItem.Checked);
+        };
+
+        var middleClickItem = new ToolStripMenuItem("Clic centrale sulla barra del titolo: cambia monitor")
+        {
+            Checked = _middleClick.Enabled,
+            CheckOnClick = true,
+        };
+        middleClickItem.CheckedChanged += (_, _) =>
+        {
+            _middleClick.Enabled = middleClickItem.Checked;
+            WriteSetting("MiddleClick", middleClickItem.Checked);
+        };
 
         var startupItem = new ToolStripMenuItem("Avvia con Windows") { Checked = IsStartupEnabled(), CheckOnClick = true };
         startupItem.CheckedChanged += (_, _) => SetStartup(startupItem.Checked);
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(enabledItem);
+        menu.Items.Add(allWindowsItem);
+        menu.Items.Add(middleClickItem);
         menu.Items.Add(startupItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Esci", null, (_, _) => ExitThread());
@@ -57,6 +78,19 @@ internal sealed class TrayContext : ApplicationContext
         {
             if (e.Button == MouseButtons.Left) enabledItem.Checked = !enabledItem.Checked;
         };
+    }
+
+    /// <summary>On/off settings stored in HKCU\Software\SnapButtons (default: on).</summary>
+    private static bool ReadSetting(string name)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(SettingsKey);
+        return key?.GetValue(name) is not int v || v != 0;
+    }
+
+    private static void WriteSetting(string name, bool value)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(SettingsKey);
+        key.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
     }
 
     private static bool IsStartupEnabled()
@@ -94,8 +128,8 @@ internal sealed class TrayContext : ApplicationContext
     {
         _tray.Visible = false;
         _tray.Dispose();
+        _middleClick.Dispose();
         _tracker.Dispose();
-        _overlay.Dispose();
         _icon.Dispose();
         base.ExitThreadCore();
     }

@@ -12,8 +12,9 @@ internal enum OverlayButton
 }
 
 /// <summary>
-/// Small borderless, always-on-top window that never takes focus. It is placed on the
-/// title bar of the active window, right next to the minimize / maximize / close buttons.
+/// Small borderless window that never takes focus. It is placed on the title bar of one
+/// application window, right next to its minimize / maximize / close buttons, and is kept
+/// in the z-order immediately above that window (so windows in front of it also cover it).
 /// </summary>
 internal sealed class OverlayForm : Form
 {
@@ -26,7 +27,10 @@ internal sealed class OverlayForm : Form
         "Metà destra dello schermo",
     };
 
-    public event Action<OverlayButton>? ButtonClicked;
+    public event Action<OverlayForm, OverlayButton>? ButtonClicked;
+
+    /// <summary>The application window this overlay belongs to.</summary>
+    public IntPtr Target { get; set; }
 
     private readonly ToolTip _toolTip = new() { ShowAlways = true };
     private readonly System.Windows.Forms.Timer _tipTimer = new() { Interval = 600 };
@@ -35,6 +39,7 @@ internal sealed class OverlayForm : Form
     private float _scale = 1f;
     private Rectangle _lastBounds;
     private bool _shown;
+    private bool _active = true;
 
     public OverlayForm()
     {
@@ -43,7 +48,6 @@ internal sealed class OverlayForm : Form
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
-        TopMost = true;
         Text = "SnapButtons";
 
         _tipTimer.Tick += (_, _) =>
@@ -65,7 +69,7 @@ internal sealed class OverlayForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= (int)(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+            cp.ExStyle |= (int)(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
             return cp;
         }
     }
@@ -86,25 +90,36 @@ internal sealed class OverlayForm : Form
         base.WndProc(ref m);
     }
 
-    public void ShowAt(Rectangle bounds, float scale)
+    /// <summary>Drawn normally when the target is the active window, greyed out otherwise.</summary>
+    public bool IsTargetActive
+    {
+        get => _active;
+        set { if (_active != value) { _active = value; Invalidate(); } }
+    }
+
+    public bool IsTopmost => (GetWindowLong(Handle, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+
+    /// <summary>
+    /// Shows the overlay at <paramref name="bounds"/>. When <paramref name="insertAfter"/> is given
+    /// the overlay is also moved in the z-order (placed right below that window).
+    /// </summary>
+    public void ShowAt(Rectangle bounds, float scale, IntPtr? insertAfter)
     {
         bool rescaled = Math.Abs(scale - _scale) > 0.001f;
         _scale = scale;
 
-        if (!_shown || bounds != _lastBounds)
+        bool move = !_shown || bounds != _lastBounds;
+        if (move || insertAfter.HasValue)
         {
-            SetWindowPos(Handle, HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            uint flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if (!move) flags |= SWP_NOMOVE | SWP_NOSIZE;
+            if (!insertAfter.HasValue) flags |= SWP_NOZORDER;
+            SetWindowPos(Handle, insertAfter ?? IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, flags);
             _lastBounds = bounds;
             _shown = true;
-            Invalidate();
         }
-        else
-        {
-            // Stay above the target window (e.g. after it was raised).
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            if (rescaled) Invalidate();
-        }
+
+        if (move || rescaled) Invalidate();
     }
 
     public void HideOverlay()
@@ -168,7 +183,7 @@ internal sealed class OverlayForm : Form
         Invalidate();
         _toolTip.Hide(this);
         if (e.Button == MouseButtons.Left && pressed >= 0 && pressed == HitTest(e.Location))
-            ButtonClicked?.Invoke((OverlayButton)pressed);
+            ButtonClicked?.Invoke(this, (OverlayButton)pressed);
     }
 
     // ---- Painting -------------------------------------------------------------------------------
@@ -195,7 +210,9 @@ internal sealed class OverlayForm : Form
         Color background = dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
         Color hover = dark ? Color.FromArgb(61, 61, 61) : Color.FromArgb(222, 222, 222);
         Color pressed = dark ? Color.FromArgb(80, 80, 80) : Color.FromArgb(200, 200, 200);
-        Color foreground = dark ? Color.White : Color.FromArgb(28, 28, 28);
+        Color foreground = _active || _hover >= 0
+            ? (dark ? Color.White : Color.FromArgb(28, 28, 28))
+            : (dark ? Color.FromArgb(150, 150, 150) : Color.FromArgb(140, 140, 140));
 
         Graphics g = e.Graphics;
         g.Clear(background);

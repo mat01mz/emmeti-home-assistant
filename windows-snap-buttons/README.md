@@ -13,6 +13,13 @@ Inoltre, un **clic con il tasto centrale del mouse sulla barra del titolo** spos
 sull'altro monitor. Vale solo sulla barra del titolo vera e propria: altrove (schede del browser,
 link, contenuto della finestra) il clic centrale funziona come sempre.
 
+Alcuni programmi (per esempio **AutoCAD**) disegnano da soli la barra del titolo e non dicono a Windows
+dove si trova. Per questi c'è un elenco, *Avanzate → Programmi con barra del titolo personalizzata…*:
+per i programmi elencati conta come barra del titolo tutta la striscia in alto della finestra.
+AutoCAD (`acad.exe`) è già in elenco. Se il clic centrale non funziona in un programma, attiva
+*Avanzate → Registro diagnostico del clic centrale*, fai un clic centrale sulla sua barra e apri il registro:
+c'è il nome dell'eseguibile da aggiungere all'elenco e la risposta che il programma ha dato.
+
 Sulle finestre non attive i pulsanti sono grigi; cliccarli esegue il comando e porta la finestra in primo piano.
 
 L'app non ha una finestra principale: vive nell'area di notifica (vicino all'orologio).
@@ -81,6 +88,7 @@ L'eseguibile finisce in `dist\SnapButtons.exe`. Il workflow GitHub
 - `src/Program.cs` – avvio, istanza unica, icona nell'area di notifica e menu.
 - `src/Tracker.cs` – tiene una striscia di pulsanti su ogni finestra, con gli hook `SetWinEventHook`.
 - `src/MiddleClickHook.cs` – clic centrale sulla barra del titolo → altro monitor.
+- `src/AppFiles.cs` – elenco dei programmi con barra personalizzata e registro diagnostico (`%LOCALAPPDATA%\SnapButtons`).
 - `src/OverlayForm.cs` – la barretta con i tre pulsanti (disegno, hover, tooltip, clic senza focus).
 - `src/WindowActions.cs` – sposta su altro monitor, metà sinistra, metà destra.
 - `src/WindowHelper.cs` – quali finestre gestire e dove mettere i pulsanti.

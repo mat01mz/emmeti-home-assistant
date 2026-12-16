@@ -57,6 +57,12 @@ internal sealed class MiddleClickHook : IDisposable
         return CallNextHookEx(_hook, nCode, wParam, lParam);
     }
 
+    /// <summary>Writes every middle click on a window to the diagnostic log.</summary>
+    public bool Diagnostics { get; set; }
+
+    private const int HTCLIENT = 1, HTSYSMENU = 3, HTMINBUTTON = 8, HTMAXBUTTON = 9, HTCLOSE = 20, HTHELP = 21;
+    private readonly Dictionary<uint, string> _exeNames = new();
+
     /// <summary>The window whose title bar is at <paramref name="pt"/>, or zero.</summary>
     private IntPtr TitleBarWindowAt(POINT pt)
     {
@@ -68,14 +74,115 @@ internal sealed class MiddleClickHook : IDisposable
         IntPtr overlayTarget = _overlayTarget(root);
         if (overlayTarget != IntPtr.Zero) return overlayTarget;
 
-        if (!WindowHelper.IsEligible(root, _ownPid)) return IntPtr.Zero;
+        GetWindowThreadProcessId(root, out uint pid);
+        if (pid == _ownPid) return IntPtr.Zero;
+        string exe = ExeName(pid);
 
-        // Ask the application itself what is under the cursor (short timeout: never block the mouse).
+        if (!WindowHelper.IsEligible(root, _ownPid))
+        {
+            Diag(exe, root, pt, "finestra non gestita (desktop, barra delle applicazioni, schermo intero…)");
+            return IntPtr.Zero;
+        }
+
+        // 1) Ask the application what is under the cursor (short timeout: never block the mouse).
         IntPtr lParam = (IntPtr)(((pt.Y & 0xFFFF) << 16) | (pt.X & 0xFFFF));
-        IntPtr ok = SendMessageTimeout(root, WM_NCHITTEST, IntPtr.Zero, lParam, SMTO_ABORTIFHUNG, 80, out IntPtr result);
-        if (ok == IntPtr.Zero) return IntPtr.Zero;
+        int code = -1, error = 0;
+        if (SendMessageTimeout(root, WM_NCHITTEST, IntPtr.Zero, lParam, SMTO_ABORTIFHUNG, 80, out IntPtr result) == IntPtr.Zero)
+            error = Marshal.GetLastWin32Error();
+        else
+            code = (int)result.ToInt64();
 
-        return result.ToInt64() == HTCAPTION ? root : IntPtr.Zero;
+        if (code == HTCAPTION)
+        {
+            Diag(exe, root, pt, "barra del titolo (risposta del programma) → cambio monitor");
+            return root;
+        }
+
+        bool onWindowButton = code is HTSYSMENU or HTMINBUTTON or HTMAXBUTTON or HTCLOSE or HTHELP;
+
+        // 2) Classic title bar outside the client area, but the program did not answer
+        //    (busy, or started as administrator).
+        if (code < 0 && IsAboveClientArea(root, pt))
+        {
+            Diag(exe, root, pt, $"sopra l'area interna (hit-test {Describe(code, error)}) → cambio monitor");
+            return root;
+        }
+
+        // 3) Programs that draw their own title bar (AutoCAD…): the whole top strip counts.
+        if (!onWindowButton && AppFiles.IsTitleStripProgram(exe) && IsInTopStrip(root, pt))
+        {
+            Diag(exe, root, pt, $"striscia in alto di un programma in elenco (hit-test {Describe(code, error)}) → cambio monitor");
+            return root;
+        }
+
+        Diag(exe, root, pt, $"nessuna azione (hit-test {Describe(code, error)})");
+        return IntPtr.Zero;
+    }
+
+    private static bool IsAboveClientArea(IntPtr hwnd, POINT pt)
+    {
+        if (!GetClientRect(hwnd, out RECT client)) return false;
+        var origin = new POINT();
+        if (!ClientToScreen(hwnd, ref origin)) return false;
+        Rectangle frame = WindowHelper.GetFrame(hwnd);
+        return pt.X >= frame.Left && pt.X < frame.Right && pt.Y >= frame.Top && pt.Y < origin.Y;
+    }
+
+    /// <summary>Top strip of the window, as tall as its title bar (at least 32 px at 100%).</summary>
+    private static bool IsInTopStrip(IntPtr hwnd, POINT pt)
+    {
+        Rectangle frame = WindowHelper.GetFrame(hwnd);
+        float scale = WindowHelper.GetScale(hwnd);
+        int bottom = frame.Top + (int)Math.Round(32 * scale);
+
+        if (DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, out RECT cb, Marshal.SizeOf<RECT>()) == 0 &&
+            cb.Bottom > cb.Top && cb.Bottom - cb.Top < 80 * scale)
+        {
+            Rectangle window = WindowHelper.GetWindowRectangle(hwnd);
+            bottom = Math.Max(bottom, window.Top + cb.Bottom);
+        }
+
+        return pt.X >= frame.Left && pt.X < frame.Right && pt.Y >= frame.Top && pt.Y < bottom;
+    }
+
+    private static string Describe(int code, int error) => code >= 0
+        ? code switch
+        {
+            HTCLIENT => "1 = area interna",
+            HTCAPTION => "2 = barra del titolo",
+            _ => code.ToString(),
+        }
+        : error switch
+        {
+            5 => "nessuna risposta: accesso negato, il programma è avviato come amministratore?",
+            1460 => "nessuna risposta: il programma è occupato",
+            _ => $"nessuna risposta (errore {error})",
+        };
+
+    private string ExeName(uint pid)
+    {
+        if (_exeNames.TryGetValue(pid, out string? name)) return name;
+        name = "?";
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h != IntPtr.Zero)
+        {
+            var sb = new System.Text.StringBuilder(1024);
+            int size = sb.Capacity;
+            if (QueryFullProcessImageName(h, 0, sb, ref size)) name = Path.GetFileName(sb.ToString());
+            CloseHandle(h);
+        }
+        if (_exeNames.Count > 500) _exeNames.Clear();
+        _exeNames[pid] = name;
+        return name;
+    }
+
+    private void Diag(string exe, IntPtr hwnd, POINT pt, string outcome)
+    {
+        if (!Diagnostics) return;
+        Rectangle frame = WindowHelper.GetFrame(hwnd);
+        string cls = WindowHelper.GetClassName(hwnd);
+        string line = $"{exe}  [{cls}]  punto a {pt.Y - frame.Top}px dal bordo alto → {outcome}";
+        _ui.Post(_ => AppFiles.Log(line), null); // file I/O outside the mouse hook
     }
 
     public void Dispose()

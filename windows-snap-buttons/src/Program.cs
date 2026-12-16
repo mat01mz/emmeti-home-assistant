@@ -31,6 +31,7 @@ internal sealed class TrayContext : ApplicationContext
 
     public TrayContext()
     {
+        AppFiles.EnsureFolder();
         _tracker = new Tracker(allWindows: ReadSetting("AllWindows"));
         _middleClick = new MiddleClickHook(_tracker.TargetOfOverlay) { Enabled = ReadSetting("MiddleClick") };
         _icon = CreateTrayIcon();
@@ -56,6 +57,19 @@ internal sealed class TrayContext : ApplicationContext
             WriteSetting("MiddleClick", middleClickItem.Checked);
         };
 
+        var diagnosticsItem = new ToolStripMenuItem("Registro diagnostico del clic centrale") { CheckOnClick = true };
+        diagnosticsItem.CheckedChanged += (_, _) => _middleClick.Diagnostics = diagnosticsItem.Checked;
+
+        var advanced = new ToolStripMenuItem("Avanzate");
+        advanced.DropDownItems.Add("Programmi con barra del titolo personalizzata…", null,
+            (_, _) => Open("notepad.exe", AppFiles.TitleStripListPath));
+        advanced.DropDownItems.Add(diagnosticsItem);
+        advanced.DropDownItems.Add("Apri il registro diagnostico", null, (_, _) =>
+        {
+            if (!File.Exists(AppFiles.LogPath)) AppFiles.Log("Registro creato.");
+            Open("notepad.exe", AppFiles.LogPath);
+        });
+
         var startupItem = new ToolStripMenuItem("Avvia con Windows") { Checked = IsStartupEnabled(), CheckOnClick = true };
         startupItem.CheckedChanged += (_, _) => SetStartup(startupItem.Checked);
 
@@ -64,6 +78,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(allWindowsItem);
         menu.Items.Add(middleClickItem);
         menu.Items.Add(startupItem);
+        menu.Items.Add(advanced);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Esci", null, (_, _) => ExitThread());
 
@@ -91,6 +106,12 @@ internal sealed class TrayContext : ApplicationContext
     {
         using var key = Registry.CurrentUser.CreateSubKey(SettingsKey);
         key.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
+    }
+
+    private static void Open(string program, string argument)
+    {
+        try { System.Diagnostics.Process.Start(program, $"\"{argument}\""); }
+        catch { /* ignore */ }
     }
 
     private static bool IsStartupEnabled()

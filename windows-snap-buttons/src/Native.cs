@@ -133,6 +133,7 @@ internal static class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? lpModuleName);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
 
+    public const uint GA_PARENT = 1;
     public const uint GA_ROOT = 2;
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 

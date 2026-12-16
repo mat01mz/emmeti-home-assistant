@@ -84,38 +84,53 @@ internal sealed class MiddleClickHook : IDisposable
             return IntPtr.Zero;
         }
 
-        // 1) Ask the application what is under the cursor (short timeout: never block the mouse).
+        // 1) Ask the application what is under the cursor (short timeouts: never block the mouse).
+        //    The question goes first to the exact window under the cursor and then up to the main
+        //    window: modern title bars (Explorer on Windows 11, WinUI apps…) are drawn by a child
+        //    window placed over the main one, and only that child knows it is a title bar.
         IntPtr lParam = (IntPtr)(((pt.Y & 0xFFFF) << 16) | (pt.X & 0xFFFF));
-        int code = -1, error = 0;
-        if (SendMessageTimeout(root, WM_NCHITTEST, IntPtr.Zero, lParam, SMTO_ABORTIFHUNG, 80, out IntPtr result) == IntPtr.Zero)
-            error = Marshal.GetLastWin32Error();
-        else
-            code = (int)result.ToInt64();
-
-        if (code == HTCAPTION)
+        int code = int.MinValue, error = 0;   // answer of the main window (int.MinValue = no answer)
+        var trail = new List<string>();
+        int depth = 0;
+        for (IntPtr w = hit; w != IntPtr.Zero && depth < 8; depth++)
         {
-            Diag(exe, root, pt, "barra del titolo (risposta del programma) → cambio monitor");
-            return root;
+            int c = int.MinValue;
+            if (SendMessageTimeout(w, WM_NCHITTEST, IntPtr.Zero, lParam, SMTO_ABORTIFHUNG, 50, out IntPtr result) == IntPtr.Zero)
+                error = Marshal.GetLastWin32Error();
+            else
+                c = (int)result.ToInt64();
+            if (Diagnostics) trail.Add($"{WindowHelper.GetClassName(w)}={Describe(c, error)}");
+
+            if (c == HTCAPTION)
+            {
+                Diag(exe, root, pt, $"barra del titolo (risposta del programma: {string.Join(", ", trail)}) → cambio monitor");
+                return root;
+            }
+
+            if (w == root) { code = c; break; }
+            if (c == int.MinValue && error == 1460) break; // busy: do not wait for every parent
+            w = GetAncestor(w, GA_PARENT);
         }
+        string answers = trail.Count > 0 ? string.Join(", ", trail) : Describe(code, error);
 
         bool onWindowButton = code is HTSYSMENU or HTMINBUTTON or HTMAXBUTTON or HTCLOSE or HTHELP;
 
         // 2) Classic title bar outside the client area, but the program did not answer
         //    (busy, or started as administrator).
-        if (code < 0 && IsAboveClientArea(root, pt))
+        if (code == int.MinValue && IsAboveClientArea(root, pt))
         {
-            Diag(exe, root, pt, $"sopra l'area interna (hit-test {Describe(code, error)}) → cambio monitor");
+            Diag(exe, root, pt, $"sopra l'area interna (hit-test {answers}) → cambio monitor");
             return root;
         }
 
         // 3) Programs that draw their own title bar (AutoCAD…): the whole top strip counts.
         if (!onWindowButton && AppFiles.IsTitleStripProgram(exe) && IsInTopStrip(root, pt))
         {
-            Diag(exe, root, pt, $"striscia in alto di un programma in elenco (hit-test {Describe(code, error)}) → cambio monitor");
+            Diag(exe, root, pt, $"striscia in alto di un programma in elenco (hit-test {answers}) → cambio monitor");
             return root;
         }
 
-        Diag(exe, root, pt, $"nessuna azione (hit-test {Describe(code, error)})");
+        Diag(exe, root, pt, $"nessuna azione (hit-test {answers})");
         return IntPtr.Zero;
     }
 
@@ -145,9 +160,10 @@ internal sealed class MiddleClickHook : IDisposable
         return pt.X >= frame.Left && pt.X < frame.Right && pt.Y >= frame.Top && pt.Y < bottom;
     }
 
-    private static string Describe(int code, int error) => code >= 0
+    private static string Describe(int code, int error) => code != int.MinValue
         ? code switch
         {
+            -1 => "-1 = trasparente",
             HTCLIENT => "1 = area interna",
             HTCAPTION => "2 = barra del titolo",
             _ => code.ToString(),

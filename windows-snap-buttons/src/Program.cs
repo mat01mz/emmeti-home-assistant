@@ -5,15 +5,46 @@ namespace SnapButtons;
 
 internal static class Program
 {
+    public static readonly string Version =
+        typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "?";
+
+    private const string MutexName = @"Local\SnapButtons_SingleInstance";
+    private const string QuitEventName = @"Local\SnapButtons_Quit";
+
     [STAThread]
     private static void Main()
     {
-        using var mutex = new Mutex(true, @"Local\SnapButtons_SingleInstance", out bool isFirstInstance);
-        if (!isFirstInstance)
-            return;
+        using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName);
+        using var mutex = new Mutex(false, MutexName);
 
-        ApplicationConfiguration.Initialize();
-        Application.Run(new TrayContext());
+        // If another copy is already running (e.g. an older version), ask it to close and take its place.
+        if (!Acquire(mutex, TimeSpan.Zero))
+        {
+            quit.Set();
+            if (!Acquire(mutex, TimeSpan.FromSeconds(10)))
+                return;
+        }
+
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            var sync = new WindowsFormsSynchronizationContext();
+            SynchronizationContext.SetSynchronizationContext(sync);
+            var context = new TrayContext();
+            ThreadPool.RegisterWaitForSingleObject(quit,
+                (_, _) => sync.Post(_ => context.ExitThread(), null), null, Timeout.Infinite, executeOnlyOnce: true);
+            Application.Run(context);
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+
+    private static bool Acquire(Mutex mutex, TimeSpan timeout)
+    {
+        try { return mutex.WaitOne(timeout); }
+        catch (AbandonedMutexException) { return true; } // previous copy ended without releasing it
     }
 }
 
@@ -32,6 +63,7 @@ internal sealed class TrayContext : ApplicationContext
     public TrayContext()
     {
         AppFiles.EnsureFolder();
+        AppFiles.Log($"Avviato SnapButtons {Program.Version}");
         _tracker = new Tracker(allWindows: ReadSetting("AllWindows"));
         _middleClick = new MiddleClickHook(_tracker.TargetOfOverlay) { Enabled = ReadSetting("MiddleClick") };
         _icon = CreateTrayIcon();
@@ -74,6 +106,8 @@ internal sealed class TrayContext : ApplicationContext
         startupItem.CheckedChanged += (_, _) => SetStartup(startupItem.Checked);
 
         var menu = new ContextMenuStrip();
+        menu.Items.Add(new ToolStripMenuItem($"SnapButtons versione {Program.Version}") { Enabled = false });
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(enabledItem);
         menu.Items.Add(allWindowsItem);
         menu.Items.Add(middleClickItem);
@@ -85,7 +119,7 @@ internal sealed class TrayContext : ApplicationContext
         _tray = new NotifyIcon
         {
             Icon = _icon,
-            Text = "SnapButtons – pulsanti per le finestre",
+            Text = $"SnapButtons {Program.Version}",
             ContextMenuStrip = menu,
             Visible = true,
         };
